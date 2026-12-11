@@ -157,6 +157,13 @@ function mep_render_import_summary( $state ) {
 		printf( '<li>%s: %d de %d</li>', esc_html( $label ), (int) $c['done'], (int) $c['total'] );
 	}
 	echo '</ul>';
+	if ( ! empty( $state['fetch_errors'] ) ) {
+		echo '<div class="notice notice-warning inline"><p><strong>Partes que não vieram do site antigo:</strong></p><ul style="list-style:disc;margin-left:20px">';
+		foreach ( $state['fetch_errors'] as $err ) {
+			echo '<li>' . esc_html( $err ) . '</li>';
+		}
+		echo '</ul></div>';
+	}
 	if ( ! empty( $state['errors'] ) ) {
 		echo '<p><strong>Avisos:</strong></p><ul style="list-style:disc;margin-left:20px">';
 		foreach ( array_slice( $state['errors'], -30 ) as $err ) {
@@ -182,8 +189,9 @@ add_action( 'admin_post_mep_import_start', function () {
 	check_admin_referer( 'mep_import_start' );
 	@set_time_limit( 300 ); // phpcs:ignore
 
-	$mode = isset( $_POST['mode'] ) ? sanitize_key( $_POST['mode'] ) : '';
-	$data = array();
+	$mode         = isset( $_POST['mode'] ) ? sanitize_key( $_POST['mode'] ) : '';
+	$data         = array();
+	$fetch_errors = array();
 
 	if ( 'firebase' === $mode ) {
 		$defaults = mep_import_defaults();
@@ -203,7 +211,11 @@ add_action( 'admin_post_mep_import_start', function () {
 			}
 			$docs = mep_firestore_list( $cfg, $token, $col );
 			if ( is_wp_error( $docs ) ) {
-				mep_import_fail( 'Erro ao ler "' . $col . '": ' . $docs->get_error_message() );
+				$fetch_errors[] = 'Não foi possível ler ' . mep_import_collections()[ $col ] . ' (' . $col . '): ' . $docs->get_error_message();
+				continue;
+			}
+			if ( ! $docs ) {
+				$fetch_errors[] = 'Nenhum item encontrado em ' . mep_import_collections()[ $col ] . ' (' . $col . ') no Firebase.';
 			}
 			$data[ $col ] = $docs;
 		}
@@ -219,6 +231,11 @@ add_action( 'admin_post_mep_import_start', function () {
 		$data = mep_normalize_export( $json );
 		if ( empty( $_POST['import_users'] ) ) {
 			unset( $data['users'] );
+		}
+		foreach ( mep_import_collections() as $col => $label ) {
+			if ( 'users' !== $col && empty( $data[ $col ] ) ) {
+				$fetch_errors[] = 'Nenhum item de ' . $label . ' (' . $col . ') no arquivo.';
+			}
 		}
 	} else {
 		mep_import_fail( 'Modo de importação inválido.' );
@@ -243,7 +260,7 @@ add_action( 'admin_post_mep_import_start', function () {
 		}
 	}
 	if ( ! $queue ) {
-		mep_import_fail( 'Nenhum conteúdo encontrado para importar.' );
+		mep_import_fail( 'Nenhum conteúdo encontrado para importar. ' . implode( ' ', $fetch_errors ) );
 	}
 
 	$file = mep_import_file_path();
@@ -257,7 +274,8 @@ add_action( 'admin_post_mep_import_start', function () {
 		'total'      => count( $queue ),
 		'done'       => 0,
 		'counts'     => $counts,
-		'errors'     => array(),
+		'errors'       => array(),
+		'fetch_errors' => $fetch_errors,
 		'source_url' => isset( $_POST['source_url'] ) ? untrailingslashit( esc_url_raw( wp_unslash( $_POST['source_url'] ) ) ) : '',
 		'skip_media' => ! empty( $_POST['skip_media'] ),
 	), false );
