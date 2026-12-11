@@ -187,7 +187,7 @@ function mep_sideload( $url, $post_id = 0, $desc = '' ) {
 		return (int) $existing[0];
 	}
 
-	$tmp = download_url( $url, 60 );
+	$tmp = download_url( $url, 25 );
 	if ( is_wp_error( $tmp ) ) {
 		return 0;
 	}

@@ -149,7 +149,8 @@ function mep_render_import_progress( $state ) {
 	$total = max( 1, (int) $state['total'] );
 	$done  = (int) $state['done'];
 	$pct   = min( 100, round( $done * 100 / $total ) );
-	$next  = wp_nonce_url( admin_url( 'admin-post.php?action=mep_import_step' ), 'mep_import_step' );
+	// Sem esc_html: o link vai para o JavaScript (wp_nonce_url devolveria "&amp;" e o passo nunca andaria).
+	$next  = add_query_arg( array( 'action' => 'mep_import_step', '_wpnonce' => wp_create_nonce( 'mep_import_step' ) ), admin_url( 'admin-post.php' ) );
 	?>
 	<h2>Importando… <?php echo (int) $pct; ?>%</h2>
 	<div style="background:#e5e7eb;border-radius:8px;height:18px;max-width:600px;overflow:hidden"><div style="background:#059669;height:18px;width:<?php echo (int) $pct; ?>%"></div></div>
@@ -336,8 +337,13 @@ add_action( 'admin_post_mep_import_step', function () {
 		exit;
 	}
 
-	$end = min( count( $queue ), $state['done'] + MEP_IMPORT_BATCH );
+	$end     = min( count( $queue ), $state['done'] + MEP_IMPORT_BATCH );
+	$started = microtime( true );
 	for ( $i = $state['done']; $i < $end; $i++ ) {
+		// Hospedagens compartilhadas cortam pedidos longos: pelo menos 1 item por vez, até ~20 s.
+		if ( $i > $state['done'] && microtime( true ) - $started > 20 ) {
+			break;
+		}
 		$item = $queue[ $i ];
 		try {
 			$result = mep_import_item( $item['col'], $item['doc'], $item['index'], $state );
