@@ -104,8 +104,22 @@ function mep_render_importer_page() {
 				<input type="hidden" name="mode" value="json" />
 				<?php wp_nonce_field( 'mep_import_start' ); ?>
 				<p><input type="file" name="json" accept=".json,application/json" required /></p>
+				<p class="description">Limite de envio desta hospedagem: <strong><?php echo esc_html( size_format( wp_max_upload_size() ) ); ?></strong>. Se o arquivo for maior, use a Opção 3.</p>
 				<?php mep_render_import_common_fields( $defaults ); ?>
 				<?php submit_button( 'Importar arquivo' ); ?>
+			</form>
+
+			<hr />
+			<h2>Opção 3: arquivo grande, enviado pela hospedagem</h2>
+			<p>Pelo Gerenciador de Arquivos do painel da hospedagem (ou FTP), coloque o arquivo com o nome <code>mep-export.json</code> na pasta <code>wp-content/uploads/</code> do site e clique no botão abaixo.</p>
+			<?php $mep_server_file = mep_import_server_file(); ?>
+			<p><?php echo $mep_server_file ? '✅ Arquivo encontrado (' . esc_html( size_format( filesize( $mep_server_file ) ) ) . ').' : '⏳ Arquivo ainda não encontrado na pasta.'; ?></p>
+			<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
+				<input type="hidden" name="action" value="mep_import_start" />
+				<input type="hidden" name="mode" value="server" />
+				<?php wp_nonce_field( 'mep_import_start' ); ?>
+				<?php mep_render_import_common_fields( $defaults ); ?>
+				<?php submit_button( 'Importar o arquivo da pasta', 'primary', 'submit', true, $mep_server_file ? array() : array( 'disabled' => 'disabled' ) ); ?>
 			</form>
 		<?php endif; ?>
 	</div>
@@ -186,7 +200,9 @@ add_action( 'admin_post_mep_import_start', function () {
 	if ( ! current_user_can( 'manage_options' ) ) {
 		wp_die( 'Sem permissão.' );
 	}
-	check_admin_referer( 'mep_import_start' );
+	if ( ! isset( $_POST['_wpnonce'] ) || ! wp_verify_nonce( sanitize_text_field( wp_unslash( $_POST['_wpnonce'] ) ), 'mep_import_start' ) ) {
+		mep_import_fail( 'A página de importação estava aberta há muito tempo (ou você entrou de novo no painel). Ela foi recarregada: tente outra vez.' );
+	}
 	@set_time_limit( 300 ); // phpcs:ignore
 
 	$mode         = isset( $_POST['mode'] ) ? sanitize_key( $_POST['mode'] ) : '';
@@ -219,11 +235,23 @@ add_action( 'admin_post_mep_import_start', function () {
 			}
 			$data[ $col ] = $docs;
 		}
-	} elseif ( 'json' === $mode ) {
-		if ( empty( $_FILES['json']['tmp_name'] ) ) {
-			mep_import_fail( 'Nenhum arquivo enviado.' );
+	} elseif ( 'json' === $mode || 'server' === $mode ) {
+		if ( 'server' === $mode ) {
+			$path = mep_import_server_file();
+			if ( ! $path ) {
+				mep_import_fail( 'Arquivo mep-export.json não encontrado em wp-content/uploads/. Envie o arquivo para essa pasta pelo Gerenciador de Arquivos da hospedagem.' );
+			}
+		} else {
+			$upload_error = isset( $_FILES['json']['error'] ) ? (int) $_FILES['json']['error'] : UPLOAD_ERR_NO_FILE;
+			if ( in_array( $upload_error, array( UPLOAD_ERR_INI_SIZE, UPLOAD_ERR_FORM_SIZE ), true ) ) {
+				mep_import_fail( 'O arquivo é maior que o limite de envio desta hospedagem (' . size_format( wp_max_upload_size() ) . '). Use a Opção 3 abaixo.' );
+			}
+			if ( UPLOAD_ERR_OK !== $upload_error || empty( $_FILES['json']['tmp_name'] ) ) {
+				mep_import_fail( 'Nenhum arquivo enviado.' );
+			}
+			$path = $_FILES['json']['tmp_name']; // phpcs:ignore
 		}
-		$raw  = file_get_contents( $_FILES['json']['tmp_name'] ); // phpcs:ignore
+		$raw  = file_get_contents( $path ); // phpcs:ignore
 		$json = json_decode( $raw, true );
 		if ( ! is_array( $json ) ) {
 			mep_import_fail( 'O arquivo não é um JSON válido.' );
@@ -288,7 +316,10 @@ add_action( 'admin_post_mep_import_step', function () {
 	if ( ! current_user_can( 'manage_options' ) ) {
 		wp_die( 'Sem permissão.' );
 	}
-	check_admin_referer( 'mep_import_step' );
+	if ( ! isset( $_GET['_wpnonce'] ) || ! wp_verify_nonce( sanitize_text_field( wp_unslash( $_GET['_wpnonce'] ) ), 'mep_import_step' ) ) {
+		wp_safe_redirect( admin_url( 'admin.php?page=mep-importar' ) ); // A página gera um link novo e continua.
+		exit;
+	}
 	@set_time_limit( 300 ); // phpcs:ignore
 
 	$state = mep_import_state();
@@ -324,6 +355,9 @@ add_action( 'admin_post_mep_import_step', function () {
 		$state['running']  = false;
 		$state['finished'] = time();
 		@unlink( mep_import_file_path() ); // phpcs:ignore
+		if ( mep_import_server_file() ) {
+			@unlink( mep_import_server_file() ); // phpcs:ignore -- Contém dados dos usuários: não deixar público.
+		}
 		flush_rewrite_rules();
 	}
 	update_option( 'mep_import_state', $state, false );
@@ -335,11 +369,30 @@ add_action( 'admin_post_mep_import_cancel', function () {
 	if ( ! current_user_can( 'manage_options' ) ) {
 		wp_die( 'Sem permissão.' );
 	}
-	check_admin_referer( 'mep_import_cancel' );
+	if ( ! isset( $_GET['_wpnonce'] ) || ! wp_verify_nonce( sanitize_text_field( wp_unslash( $_GET['_wpnonce'] ) ), 'mep_import_cancel' ) ) {
+		wp_safe_redirect( admin_url( 'admin.php?page=mep-importar' ) );
+		exit;
+	}
 	delete_option( 'mep_import_state' );
 	@unlink( mep_import_file_path() ); // phpcs:ignore
 	wp_safe_redirect( admin_url( 'admin.php?page=mep-importar' ) );
 	exit;
+} );
+
+function mep_import_server_file() {
+	$dir  = wp_upload_dir();
+	$path = trailingslashit( $dir['basedir'] ) . 'mep-export.json';
+	return file_exists( $path ) ? $path : '';
+}
+
+/**
+ * Envio maior que o limite do PHP: o PHP descarta o formulário inteiro e o WordPress chega aqui sem "action".
+ */
+add_action( 'admin_post', function () {
+	$length = isset( $_SERVER['CONTENT_LENGTH'] ) ? (int) $_SERVER['CONTENT_LENGTH'] : 0;
+	if ( $length > 0 && empty( $_POST ) && current_user_can( 'manage_options' ) ) { // phpcs:ignore
+		mep_import_fail( 'O arquivo (' . size_format( $length ) . ') é maior que o limite de envio desta hospedagem (' . size_format( wp_max_upload_size() ) . '). Use a Opção 3 abaixo.' );
+	}
 } );
 
 /* -------------------------------------------------------------------------
